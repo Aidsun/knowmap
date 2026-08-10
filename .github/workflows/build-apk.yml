@@ -59,27 +59,40 @@ jobs:
           git config --local user.name "GitHub Actions"
           git tag "$TAG"
           git push origin "$TAG" || true
-          
-          RESPONSE=$(curl -s -X POST \
-            https://api.github.com/repos/${{ github.repository }}/releases \
-            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{
-              \"tag_name\": \"$TAG\",
-              \"name\": \"KnowMap Android $VERSION\",
-              \"body\": \"## KnowMap 知图笔记 Android APK $VERSION\n\n直接下载 APK 安装到手机即可，无需 Root。\n\n**安装方式：** 下载 APK → 允许安装未知来源 → 安装\"
-            }")
-          echo "release_response=$RESPONSE" >> $GITHUB_OUTPUT
-          echo "release_id=$(echo $RESPONSE | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')" >> $GITHUB_OUTPUT
+
+          python3 - <<'PYEOF'
+          import json, urllib.request, os, urllib.parse
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          body = f"KnowMap 知图笔记 Android APK {version}\n\n直接下载 APK 安装到手机，无需 Root。"
+          payload = json.dumps({"tag_name": tag, "name": f"KnowMap Android {version}", "body": body}).encode()
+          req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/releases",
+            data=payload,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/vnd.github+json"}
+          )
+          with urllib.request.urlopen(req) as resp:
+            release = json.loads(resp.read())
+            rid = release["id"]
+            upload_url = release["upload_url"].replace("{?name,label}", "")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"release_id={rid}\n")
+              f.write(f"upload_url={upload_url}\n")
+            print(f"Release {rid} created, upload_url={upload_url}")
+          PYEOF
 
       - name: Upload APK to Release
         if: steps.create_release.outputs.release_id != ''
         env:
           VERSION: ${{ github.event.inputs.version }}
+          UPLOAD_URL: ${{ steps.create_release.outputs.upload_url }}
         run: |
-          RESPONSE=$(curl -s -X POST \
-            "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.create_release.outputs.release_id }}/assets?name=knowmap-$VERSION.apk" \
+          APK_NAME="knowmap-$VERSION.apk"
+          curl -s -X POST \
+            "$UPLOAD_URL?name=$APK_NAME" \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Content-Type: application/vnd.android.package-archive" \
-            --data-binary @"android/app/build/outputs/apk/debug/app-debug.apk")
-          echo "Upload response: $(echo $RESPONSE | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("browser_download_url","uploaded"))' 2>/dev/null || echo 'done')"
+            --data-binary @"android/app/build/outputs/apk/debug/app-debug.apk" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); print("Download:", d.get("browser_download_url","done"))'
