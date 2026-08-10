@@ -1,12 +1,14 @@
 name: Build Android APK
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
         description: '版本号 (如 v1.0.0)'
         required: false
-        default: 'v1.0.0'
+        default: 'v1.1.0'
 
 permissions:
   contents: write
@@ -46,35 +48,68 @@ jobs:
       - name: Upload APK as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KnowMap-APK-${{ github.event.inputs.version }}
+          name: KnowMap-APK-${{ github.event.inputs.version || 'v1.1.0' }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Create GitHub Release
+      - name: Create / Replace GitHub Release (idempotent)
         id: create_release
         env:
-          VERSION: ${{ github.event.inputs.version }}
-          TAG: android-${{ github.event.inputs.version }}
+          VERSION: ${{ github.event.inputs.version || 'v1.1.0' }}
+          TAG: android-${{ github.event.inputs.version || 'v1.1.0' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config --local user.email "actions@github.com"
           git config --local user.name "GitHub Actions"
-          git tag "$TAG"
-          git push origin "$TAG" 2>/dev/null || true
 
           python3 - <<'PYEOF'
-          import json, urllib.request, os
+          import json, urllib.request, os, urllib.error
           version = os.environ["VERSION"]
           tag = os.environ["TAG"]
           repo = os.environ["GITHUB_REPOSITORY"]
           token = os.environ["GITHUB_TOKEN"]
           gh_out = os.environ["GITHUB_OUTPUT"]
+          headers = {
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+            "Accept": "application/vnd.github+json",
+          }
+
+          # 1) 已存在同名 release → 删除 (含其 tag)
+          try:
+            req = urllib.request.Request(
+              "https://api.github.com/repos/" + repo + "/releases/tags/" + tag,
+              headers=headers)
+            with urllib.request.urlopen(req) as resp:
+              old = json.loads(resp.read())
+            rid = old["id"]
+            req = urllib.request.Request(
+              "https://api.github.com/repos/" + repo + "/releases/" + str(rid),
+              headers=headers, method="DELETE")
+            with urllib.request.urlopen(req) as resp:
+              pass
+            print("已删除旧 release", rid)
+            # 删除 tag ref
+            try:
+              req = urllib.request.Request(
+                "https://api.github.com/repos/" + repo + "/git/refs/tags/" + tag,
+                headers=headers, method="DELETE")
+              with urllib.request.urlopen(req) as resp:
+                pass
+              print("已删除旧 tag", tag)
+            except Exception as e:
+              print("tag 删除跳过:", e)
+          except urllib.error.HTTPError as e:
+            if e.code == 404:
+              print("无旧 release, 直接创建")
+            else:
+              raise
+
+          # 2) 重新创建 release + tag
           body = "KnowMap 知图笔记 Android APK " + version + " — 直接下载 APK 安装到手机，无需 Root。"
           payload = json.dumps({"tag_name": tag, "name": "KnowMap Android " + version, "body": body}).encode()
           req = urllib.request.Request(
             "https://api.github.com/repos/" + repo + "/releases",
-            data=payload,
-            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/vnd.github+json"}
-          )
+            data=payload, headers=headers)
           with urllib.request.urlopen(req) as resp:
             release = json.loads(resp.read())
             rid = release["id"]
@@ -82,13 +117,16 @@ jobs:
             with open(gh_out, "a") as f:
               f.write("release_id=" + str(rid) + "\n")
               f.write("upload_url=" + upload_url + "\n")
-            print("Release", rid, "created")
+            # 创建本地+远程 tag
+            os.system('git tag "' + tag + '" || true')
+            os.system('git push origin "' + tag + '" 2>/dev/null || true')
+            print("Release", rid, "created, upload_url:", upload_url)
           PYEOF
 
       - name: Upload APK to Release
         if: steps.create_release.outputs.release_id != ''
         env:
-          VERSION: ${{ github.event.inputs.version }}
+          VERSION: ${{ github.event.inputs.version || 'v1.1.0' }}
           UPLOAD_URL: ${{ steps.create_release.outputs.upload_url }}
         run: |
           curl -s -X POST \
