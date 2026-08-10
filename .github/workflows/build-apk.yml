@@ -1,0 +1,86 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号 (如 v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Capacitor
+        run: |
+          npm install @capacitor/cli @capacitor/core @capacitor/android
+          npx cap sync android
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Build Android APK
+        run: |
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KnowMap-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Create Release
+        id: create_release
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          VERSION="${{ github.event.inputs.version }}"
+          TAG="android-$VERSION"
+          
+          # Create tag and release
+          git config --local user.email "actions@github.com"
+          git config --local user.name "GitHub Actions"
+          git tag "$TAG"
+          git push origin "$TAG"
+          
+          # Create GitHub Release
+          RELEASE_RESPONSE=$(curl -s -X POST \
+            "https://api.github.com/repos/${{ github.repository }}/releases" \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"tag_name\": \"$TAG\",
+              \"name\": \"KnowMap Android APK $VERSION\",
+              \"body\": \"## KnowMap 知图笔记 Android 安装包\n\n直接下载下方 APK 文件，安装到手机即可使用（无需 Root）。\n\n**安装方式：** 下载后打开 APK → 允许安装未知来源应用 → 安装完成\",
+              \"draft\": false,
+              \"prerelease\": false
+            }")
+          
+          RELEASE_ID=$(echo "$RELEASE_RESPONSE" | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))")
+          echo "release_id=$RELEASE_ID" >> $GITHUB_OUTPUT
+
+      - name: Upload to Release
+        if: steps.create_release.outputs.release_id != ''
+        run: |
+          curl -s -X POST \
+            "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.create_release.outputs.release_id }}/assets" \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary @"android/app/build/outputs/apk/debug/app-debug.apk" \
+            -H "Accept: application/vnd.github+json" \
+            -w "\nHTTP_STATUS:%{http_code}" | tail -1

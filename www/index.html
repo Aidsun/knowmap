@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>KnowMap · 知图笔记</title>
+
+  <!-- PWA 必需 -->
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="description" content="无限画布 + AI 问答 + 语音录入的个人知识地图" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="知图笔记" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%234f46e5'/><text x='16' y='23' text-anchor='middle' font-size='20'>🗺️</text></svg>" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- PWA 安装引导 (由 JS 动态控制显示) -->
+
+  <!-- 顶部工具栏 -->
+  <header id="topbar">
+    <div class="brand">
+      <span class="logo">🗺️</span>
+      <span class="title">KnowMap</span>
+      <span class="subtitle">知图笔记</span>
+    </div>
+
+    <div class="toolbar-group">
+      <button class="tool" data-action="add-text" title="添加文字节点 (T)">📝 文字</button>
+      <button class="tool" data-action="add-audio" title="添加语音节点 (A)">🎙️ 语音</button>
+      <button class="tool" data-action="add-image" title="添加图片节点 (I)">🖼️ 图片</button>
+      <button class="tool" data-action="add-chapter" title="添加章节节点 (C)">📑 章节</button>
+      <button class="tool" data-action="connect" title="连线模式 (L)">🔗 连线</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button class="tool icon" data-action="voice-record" title="语音录入 (V)">🎤</button>
+      <button class="tool icon" data-action="ai-ask" title="AI 问答 (Q)">🤖</button>
+      <button class="tool icon" data-action="search" title="搜索 (Ctrl+F)">🔍</button>
+      <button class="tool icon" data-action="zoom-fit" title="适配画布 (F)">⛶</button>
+      <button class="tool icon" data-action="zoom-100" title="100% (0)">1:1</button>
+    </div>
+
+    <div class="toolbar-group right">
+      <span id="zoom-label" class="zoom-label">100%</span>
+      <button class="tool icon" data-action="export" title="导出 JSON">⬇</button>
+      <button class="tool icon" data-action="import" title="导入 JSON">⬆</button>
+      <button class="tool icon" data-action="sync" title="同步 (WebDAV)">🔄</button>
+      <button class="tool icon" data-action="settings" title="设置">⚙️</button>
+    </div>
+  </header>
+
+  <!-- 主体三栏布局 -->
+  <main id="layout">
+    <!-- 左侧大纲 -->
+    <aside id="outline-panel" class="side-panel left">
+      <div class="panel-header">
+        <h3>大纲</h3>
+        <button class="icon-btn" data-action="collapse-outline" title="折叠/展开">⇤</button>
+      </div>
+      <div id="outline-tree" class="outline-tree"></div>
+      <div class="panel-footer">
+        <button class="primary-btn" data-action="add-chapter">+ 新章节</button>
+      </div>
+    </aside>
+
+    <!-- 中央画布 -->
+    <section id="canvas-container">
+      <canvas id="canvas"></canvas>
+      <div id="canvas-overlay"></div>
+      <!-- 悬浮缩略图 -->
+      <div id="minimap" class="minimap">
+        <canvas id="minimap-canvas"></canvas>
+      </div>
+      <!-- 状态栏 -->
+      <div id="status-bar">
+        <span id="status-info">就绪</span>
+        <span id="status-stats">0 节点 · 0 连线</span>
+      </div>
+    </section>
+
+    <!-- 右侧内容面板 -->
+    <aside id="content-panel" class="side-panel right">
+      <div class="panel-header">
+        <h3 id="content-title">未选择节点</h3>
+        <button class="icon-btn" data-action="close-content" title="关闭">✕</button>
+      </div>
+      <div id="content-body" class="content-body">
+        <div class="empty-state">
+          <div class="empty-icon">👆</div>
+          <p>双击空白处创建节点</p>
+          <p class="hint">或拖动节点边缘与其他节点连接</p>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- AI 对话框 -->
+  <div id="ai-panel" class="floating-panel hidden">
+    <div class="panel-header">
+      <h3>🤖 AI 助手</h3>
+      <button class="icon-btn" data-action="close-ai" title="关闭">✕</button>
+    </div>
+    <div id="ai-messages" class="ai-messages"></div>
+    <div class="ai-input-row">
+      <input id="ai-input" type="text" placeholder="问点什么..." />
+      <button id="ai-send" class="primary-btn">发送</button>
+    </div>
+  </div>
+
+  <!-- 搜索面板 -->
+  <div id="search-panel" class="floating-panel hidden">
+    <div class="panel-header">
+      <h3>🔍 搜索</h3>
+      <button class="icon-btn" data-action="close-search" title="关闭">✕</button>
+    </div>
+    <input id="search-input" type="text" placeholder="输入关键词..." />
+    <div id="search-results" class="search-results"></div>
+  </div>
+
+  <!-- 设置面板 -->
+  <div id="settings-panel" class="floating-panel hidden">
+    <div class="panel-header">
+      <h3>⚙️ 设置</h3>
+      <button class="icon-btn" data-action="close-settings" title="关闭">✕</button>
+    </div>
+    <div class="settings-body">
+      <div class="setting-row">
+        <label>AI 接口地址</label>
+        <input id="setting-ai-url" type="text" placeholder="http://localhost:11434/v1" />
+      </div>
+      <div class="setting-row">
+        <label>AI 模型</label>
+        <input id="setting-ai-model" type="text" placeholder="qwen2.5:7b" />
+      </div>
+      <div class="setting-row">
+        <label>AI API Key(可选)</label>
+        <input id="setting-ai-key" type="password" placeholder="sk-..." />
+      </div>
+      <div class="setting-row">
+        <label>语音识别</label>
+        <select id="setting-stt">
+          <option value="web-speech">浏览器 Web Speech</option>
+          <option value="whisper">本地 Whisper</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <label>主题</label>
+        <select id="setting-theme">
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </div>
+      <button id="setting-save" class="primary-btn">保存</button>
+    </div>
+  </div>
+
+  <!-- 录音提示 -->
+  <div id="recording-indicator" class="hidden">
+    <span class="rec-dot"></span>
+    <span id="rec-time">00:00</span>
+    <button id="rec-stop">停止</button>
+  </div>
+
+  <!-- 隐藏文件输入 -->
+  <input type="file" id="file-input" accept="image/*,video/*,audio/*" hidden />
+  <input type="file" id="json-input" accept=".json" hidden />
+
+  <!-- PWA Service Worker + 安装引导 -->
+  <script>
+  (function() {
+    // Service Worker 注册 (离线支持)
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('DOMContentLoaded', function() {
+        navigator.serviceWorker.register('sw.js').then(function(reg) {
+          console.log('[SW] 注册成功');
+          reg.addEventListener('updatefound', function() {
+            var worker = reg.installing;
+            worker.addEventListener('statechange', function() {
+              if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+                var bar = document.createElement('div');
+                bar.style.cssText = 'position:fixed;bottom:0;left:0;right:0;background:#4f46e5;color:white;text-align:center;padding:14px;z-index:99999;font-size:14px;cursor:pointer;box-shadow:0 -2px 12px rgba(0,0,0,0.15);';
+                bar.textContent = '🗺️ 知图笔记已更新 — 点击刷新';
+                bar.onclick = function() { location.reload(); };
+                document.body.appendChild(bar);
+              }
+            });
+          });
+        }).catch(function(e) { console.log('[SW] 注册失败', e); });
+      });
+    }
+
+    // PWA 安装提示 (手机端弹出"添加到桌面")
+    var deferredPrompt;
+    window.addEventListener('beforeinstallprompt', function(e) {
+      e.preventDefault();
+      deferredPrompt = e;
+      setTimeout(function() {
+        if (deferredPrompt) showInstallBanner();
+      }, 2500);
+    });
+
+    function showInstallBanner() {
+      var overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:99998;';
+      overlay.onclick = function() { closeInstallBanner(overlay, banner); };
+
+      var banner = document.createElement('div');
+      banner.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:white;border-radius:20px;padding:32px 28px;box-shadow:0 24px 80px rgba(0,0,0,0.3);z-index:99999;text-align:center;max-width:340px;width:90vw;';
+      banner.innerHTML =
+        '<div style="font-size:56px;margin-bottom:16px;">📱</div>' +
+        '<div style="font-size:20px;font-weight:bold;color:#1f2937;margin-bottom:8px;">安装到手机桌面</div>' +
+        '<div style="font-size:13px;color:#6b7280;line-height:1.6;margin-bottom:24px;">无需下载应用商店<br/>像原生 App 一样直接使用<br/>数据保存在本地，离线也能用</div>' +
+        '<button id="pwa-install-btn" style="width:100%;background:#4f46e5;color:white;border:none;border-radius:12px;padding:14px;font-size:16px;font-weight:600;cursor:pointer;margin-bottom:10px;">立即安装</button>' +
+        '<button id="pwa-dismiss-btn" style="background:none;border:none;color:#9ca3af;font-size:12px;cursor:pointer;padding:4px;">稍后提醒我</button>';
+
+      document.body.appendChild(overlay);
+      document.body.appendChild(banner);
+
+      document.getElementById('pwa-install-btn').onclick = function() {
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.then(function(choice) {
+          closeInstallBanner(overlay, banner);
+          deferredPrompt = null;
+        });
+      };
+      document.getElementById('pwa-dismiss-btn').onclick = function() {
+        closeInstallBanner(overlay, banner);
+      };
+      // 30秒后自动消失
+      setTimeout(function() { closeInstallBanner(overlay, banner); }, 30000);
+    }
+
+    function closeInstallBanner(overlay, banner) {
+      if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+      deferredPrompt = null;
+    }
+  })();
+  </script>
+
+  <!-- 入口脚本 -->
+  <script type="module" src="main.js"></script>
+</body>
+</html>
