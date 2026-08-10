@@ -252,6 +252,7 @@ export class CanvasEngine {
   _setupEvents() {
     const c = this.canvas;
 
+    // 鼠标事件
     c.addEventListener('mousedown', this._onMouseDown.bind(this));
     c.addEventListener('mousemove', this._onMouseMove.bind(this));
     c.addEventListener('mouseup', this._onMouseUp.bind(this));
@@ -260,8 +261,216 @@ export class CanvasEngine {
     c.addEventListener('dblclick', this._onDblClick.bind(this));
     c.addEventListener('contextmenu', this._onContextMenu.bind(this));
 
+    // 触摸事件（移动端核心）
+    c.addEventListener('touchstart', this._onTouchStart.bind(this), { passive: false });
+    c.addEventListener('touchmove', this._onTouchMove.bind(this), { passive: false });
+    c.addEventListener('touchend', this._onTouchEnd.bind(this), { passive: false });
+    c.addEventListener('touchcancel', this._onTouchEnd.bind(this), { passive: false });
+
     // 键盘
     window.addEventListener('keydown', this._onKeyDown.bind(this));
+  }
+
+  // ---------- 触摸事件（移动端） ----------
+
+  _initTouchState() {
+    if (!this._touch) {
+      this._touch = {
+        active: false,
+        startTime: 0,
+        startX: 0,
+        startY: 0,
+        lastX: 0,
+        lastY: 0,
+        pinchDist0: 0,       // 初始双指距离
+        scale0: 1,            // 初始缩放
+        centerX0: 0,
+        centerY0: 0,
+        mode: 'none',         // 'none' | 'tap' | 'pan' | 'pinch' | 'longpress' | 'dbltap'
+        longpressTimer: null,
+        tapCount: 0,
+        lastTapTime: 0,
+        moved: false,
+        nodeMoved: false,
+        pendingTapNodeId: null,
+      };
+    }
+  }
+
+  _getTouches(e) {
+    return [...e.touches];
+  }
+
+  _touchDist(t1, t2) {
+    const dx = t2.clientX - t1.clientX;
+    const dy = t2.clientY - t1.clientY;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  _touchCenter(t1, t2) {
+    return {
+      x: (t1.clientX + t2.clientX) / 2,
+      y: (t1.clientY + t2.clientY) / 2,
+    };
+  }
+
+  _onTouchStart(e) {
+    e.preventDefault();
+    this._initTouchState();
+    const t = this._touch;
+    const touches = this._getTouches(e);
+    t.active = true;
+    t.startTime = Date.now();
+    t.moved = false;
+    t.nodeMoved = false;
+
+    if (touches.length === 1) {
+      // 单指
+      const touch = touches[0];
+      const rect = this.canvas.getBoundingClientRect();
+      t.startX = t.lastX = touch.clientX;
+      t.startY = t.lastY = touch.clientY;
+
+      // 命中检测
+      const world = this.camera.screenToWorld(touch.clientX - rect.left, touch.clientY - rect.top);
+      const hit = this._hitTest(world.x, world.y);
+      t.pendingTapNodeId = hit?.nodeId || null;
+
+      // 长按定时器（500ms → context menu / node select）
+      t.longpressTimer = setTimeout(() => {
+        if (!t.moved && !t.nodeMoved) {
+          if (t.pendingTapNodeId) {
+            this.selectOnly(t.pendingTapNodeId);
+            this.onNodeSelect(this.nodes.get(t.pendingTapNodeId));
+          }
+          // 触发长按回调（UI 层可在此弹出菜单）
+          this.onCanvasClick(world.x, world.y, { longpress: true, nodeId: t.pendingTapNodeId });
+          t.mode = 'longpress';
+        }
+      }, 500);
+
+      t.mode = 'tap';
+
+    } else if (touches.length === 2) {
+      // 双指
+      clearTimeout(t.longpressTimer);
+      t.pinchDist0 = this._touchDist(touches[0], touches[1]);
+      t.scale0 = this.camera.scale;
+      const center = this._touchCenter(touches[0], touches[1]);
+      const rect = this.canvas.getBoundingClientRect();
+      t.centerX0 = center.x - rect.left;
+      t.centerY0 = center.y - rect.top;
+      t.mode = 'pinch';
+      t.moved = true;
+      this.canvas.classList.add('panning');
+    }
+  }
+
+  _onTouchMove(e) {
+    e.preventDefault();
+    if (!this._touch?.active) return;
+    const t = this._touch;
+    const touches = this._getTouches(e);
+
+    if (touches.length === 1) {
+      const touch = touches[0];
+      const dx = touch.clientX - t.lastX;
+      const dy = touch.clientY - t.lastY;
+
+      // 判断是否移动了（阈值 8px）
+      if (Math.abs(touch.clientX - t.startX) > 8 || Math.abs(touch.clientY - t.startY) > 8) {
+        t.moved = true;
+        clearTimeout(t.longpressTimer);
+      }
+
+      if (t.mode === 'tap' || t.mode === 'pan') {
+        if (t.moved) {
+          t.mode = 'pan';
+          this.canvas.classList.add('panning');
+          this.camera.pan(dx, dy);
+          this.dirty = true;
+          this.onViewportChange();
+          t.lastX = touch.clientX;
+          t.lastY = touch.clientY;
+        }
+      }
+
+    } else if (touches.length === 2 && t.mode === 'pinch') {
+      // 双指缩放
+      const dist = this._touchDist(touches[0], touches[1]);
+      const factor = dist / t.pinchDist0;
+      const rect = this.canvas.getBoundingClientRect();
+      const center = this._touchCenter(touches[0], touches[1]);
+      const sx = center.x - rect.left;
+      const sy = center.y - rect.top;
+
+      const newScale = Math.max(Limits.ZOOM_MIN, Math.min(Limits.ZOOM_MAX, t.scale0 * factor));
+      if (newScale !== this.camera.scale) {
+        // 以双指中心为锚点缩放
+        const before = this.camera.screenToWorld(sx, sy);
+        this.camera.scale = newScale;
+        const after = this.camera.screenToWorld(sx, sy);
+        this.camera.x += before.x - after.x;
+        this.camera.y += before.y - after.y;
+        this.dirty = true;
+        this.onViewportChange();
+      }
+    }
+  }
+
+  _onTouchEnd(e) {
+    if (!this._touch) return;
+    const t = this._touch;
+    const elapsed = Date.now() - t.startTime;
+    const touches = this._getTouches(e);
+
+    clearTimeout(t.longpressTimer);
+    this.canvas.classList.remove('panning');
+
+    // 还在触摸中（可能有手指没松开）
+    if (touches.length > 0) {
+      t.active = true;
+      return;
+    }
+
+    const rect = this.canvas.getBoundingClientRect();
+
+    if (t.mode === 'tap' && !t.moved && elapsed < 300) {
+      // 检测双击
+      const now = Date.now();
+      if (now - t.lastTapTime < 350 && t.lastTapNodeId === t.pendingTapNodeId) {
+        // 双击：空白处创建节点
+        const touch = e.changedTouches[0];
+        const world = this.camera.screenToWorld(touch.clientX - rect.left, touch.clientY - rect.top);
+        const hit = this._hitTest(world.x, world.y);
+        if (!hit) {
+          this.onCanvasClick(world.x, world.y, { dblclick: true });
+        } else {
+          // 双击节点 → 选中并打开内容面板
+          this.selectOnly(hit.nodeId);
+          this.onNodeSelect(this.nodes.get(hit.nodeId));
+        }
+        t.mode = 'dbltap';
+      } else {
+        // 单击
+        if (t.pendingTapNodeId) {
+          this.selectOnly(t.pendingTapNodeId);
+          this.onNodeSelect(this.nodes.get(t.pendingTapNodeId));
+        } else {
+          const touch = e.changedTouches[0];
+          const world = this.camera.screenToWorld(touch.clientX - rect.left, touch.clientY - rect.top);
+          this.selectOnly(null);
+          this.onCanvasClick(world.x, world.y);
+        }
+      }
+      t.lastTapTime = now;
+      t.lastTapNodeId = t.pendingTapNodeId;
+    }
+
+    t.active = false;
+    t.mode = 'none';
+    t.moved = false;
+    t.nodeMoved = false;
   }
 
   _getMousePos(e) {

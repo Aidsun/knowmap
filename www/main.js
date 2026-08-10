@@ -2,6 +2,7 @@
 // KnowMap · Main Entry
 // 视图控制器 - 把所有层连接起来
 // 对应文档 3 层架构: UI / Logic / Data
+// 移动端: 底部 Tab 栏 + 滑出侧边栏 + 手势操作
 // ============================================
 
 import { Repository } from './data/storage.js';
@@ -9,6 +10,7 @@ import { CanvasEngine } from './logic/canvas-engine.js';
 import { OutlineSystem } from './logic/outline-system.js';
 import { VoiceSystem } from './logic/voice-system.js';
 import { AIEngine } from './logic/ai-engine.js';
+import { enableTouch } from './logic/touch-controller.js';
 import { NodeTypes, createNodeDefaults } from './data/schema.js';
 
 class App {
@@ -34,6 +36,9 @@ class App {
       document.getElementById('canvas-overlay'),
       document.getElementById('minimap-canvas'),
     );
+    // 启用移动端触摸手势
+    enableTouch(this.canvas);
+
     this.outline = new OutlineSystem(this.repo);
     this.voice = new VoiceSystem();
     this.ai = new AIEngine(this.repo);
@@ -66,12 +71,12 @@ class App {
     // 事件绑定
     this._bindCanvasEvents();
     this._bindToolbar();
+    this._bindMobileUI();
     this._bindOutline();
     this._bindContentPanel();
     this._bindAI();
     this._bindSearch();
     this._bindSettings();
-    this._bindKeyboard();
     this._bindGlobalEvents();
 
     // 启动
@@ -114,21 +119,63 @@ class App {
     await this.outline.load(nodes);
   }
 
+  // ---------- 工具 ----------
+
+  _isMobile() {
+    return window.matchMedia('(max-width: 900px)').matches;
+  }
+
+  _closePanels() {
+    document.getElementById('outline-panel').classList.remove('open');
+    document.getElementById('content-panel').classList.remove('open');
+    document.getElementById('ai-panel').classList.remove('open');
+    document.getElementById('search-panel').classList.remove('open');
+    document.getElementById('settings-panel').classList.remove('open');
+    document.getElementById('overlay-mask').classList.remove('visible');
+    document.querySelectorAll('.tab-item').forEach(t =>
+      t.classList.toggle('active', t.dataset.tab === 'canvas'));
+  }
+
+  _openPanel(which) {
+    if (which === 'outline') {
+      document.getElementById('outline-panel').classList.add('open');
+      document.getElementById('overlay-mask').classList.add('visible');
+    } else if (which === 'content') {
+      document.getElementById('content-panel').classList.add('open');
+      document.getElementById('overlay-mask').classList.add('visible');
+    } else if (which === 'ai') {
+      document.getElementById('ai-panel').classList.add('open');
+      this._addAIMessage('system', '知图笔记 AI · 输入问题, 我会基于你的笔记库回答');
+      setTimeout(() => document.getElementById('ai-input').focus(), 80);
+    } else if (which === 'search') {
+      document.getElementById('search-panel').classList.add('open');
+      setTimeout(() => document.getElementById('search-input').focus(), 80);
+    } else if (which === 'settings') {
+      document.getElementById('settings-panel').classList.add('open');
+      this._loadSettingsIntoUI();
+    }
+  }
+
   // ---------- Canvas 事件 ----------
 
   _bindCanvasEvents() {
     this.canvas.onCanvasClick = async (x, y, options) => {
       if (options?.dblclick) {
         await this._createNodeAt(x, y, NodeTypes.TEXT);
+      } else if (options?.rightclick) {
+        if (options.nodeId) {
+          const node = this.canvas.nodes.get(options.nodeId);
+          if (node) this._showNodeMenu(node, options.screenX, options.screenY);
+        }
       }
     };
     this.canvas.onNodeSelect = (node) => {
       this.currentNode = node;
       this._renderContentPanel();
+      if (node && this._isMobile()) this._openPanel('content');
       if (node) this.outline.setSelected(node.id);
     };
     this.canvas.onNodeChange = async (nodes) => {
-      // 批量更新
       await this.repo.saveNodes(nodes);
       this.outline.nodes = nodes;
     };
@@ -143,7 +190,8 @@ class App {
     };
     this.canvas.onViewportChange = () => {
       const scale = Math.round(this.canvas.camera.scale * 100);
-      document.getElementById('zoom-label').textContent = `${scale}%`;
+      const badge = document.getElementById('zoom-badge');
+      if (badge) badge.textContent = `${scale}%`;
     };
   }
 
@@ -192,28 +240,33 @@ class App {
     this.outline._emit();
   }
 
-  // ---------- 工具栏 ----------
+  // ---------- 工具栏（移动端：工具菜单 + 顶部 + 底部 Tab） ----------
 
   _bindToolbar() {
-    document.querySelectorAll('.tool').forEach(btn => {
-      btn.addEventListener('click', () => this._handleAction(btn.dataset.action));
+    // 工具菜单项
+    document.querySelectorAll('.menu-item').forEach(item => {
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        document.getElementById('tool-menu').classList.remove('open');
+        this._handleAction(item.dataset.action);
+      });
     });
   }
 
   async _handleAction(action) {
     switch (action) {
       case 'add-text':
-        await this._createNodeAt(this._centerWorldX(), this._centerWorldY(), NodeTypes.TEXT);
+        await this._createNodeAt(this.canvas.camera.x, this.canvas.camera.y, NodeTypes.TEXT);
         break;
       case 'add-audio':
-        await this._createNodeAt(this._centerWorldX(), this._centerWorldY(), NodeTypes.AUDIO);
+        await this._createNodeAt(this.canvas.camera.x, this.canvas.camera.y, NodeTypes.AUDIO);
         await this._startRecordingForNode();
         break;
       case 'add-image':
         document.getElementById('file-input').click();
         break;
       case 'add-chapter':
-        await this._createNodeAt(this._centerWorldX(), this._centerWorldY(), NodeTypes.CHAPTER);
+        await this._createNodeAt(this.canvas.camera.x, this.canvas.camera.y, NodeTypes.CHAPTER);
         break;
       case 'connect':
         this._toggleConnectMode();
@@ -222,10 +275,10 @@ class App {
         this._toggleGlobalRecording();
         break;
       case 'ai-ask':
-        this._toggleAI();
+        this._openPanel('ai');
         break;
       case 'search':
-        this._toggleSearch();
+        this._openPanel('search');
         break;
       case 'zoom-fit':
         this.canvas.fitToAll();
@@ -240,16 +293,10 @@ class App {
         document.getElementById('json-input').click();
         break;
       case 'sync':
-        alert('同步: 在设置中配置 WebDAV / 自建云后即可启用');
+        this._toast('同步: 在设置中配置 WebDAV / 自建云后即可启用');
         break;
       case 'settings':
-        this._toggleSettings();
-        break;
-      case 'collapse-outline':
-        document.getElementById('layout').classList.toggle('outline-collapsed');
-        break;
-      case 'close-content':
-        this.canvas.selectOnly(null);
+        this._openPanel('settings');
         break;
     }
   }
@@ -264,9 +311,140 @@ class App {
     });
     if (this.connectMode) {
       this.canvas.canvas.classList.add('connecting');
+      this._toast('连线模式: 点选起点节点端口');
     } else {
       this.canvas.canvas.classList.remove('connecting');
     }
+  }
+
+  // ---------- 移动端 UI 绑定 ----------
+
+  _bindMobileUI() {
+    // 汉堡菜单 → 大纲
+    document.getElementById('btn-outline').onclick = () => this._openPanel('outline');
+    document.getElementById('btn-zoom-fit').onclick = () => this.canvas.fitToAll();
+    document.getElementById('btn-ai-top').onclick = () => this._openPanel('ai');
+    document.getElementById('btn-new-chapter').onclick = () => this._handleAction('add-chapter');
+
+    // 侧边栏关闭
+    document.getElementById('close-outline').onclick = () => this._closePanels();
+    document.getElementById('close-content').onclick = () => this._closePanels();
+
+    // 浮层关闭
+    document.getElementById('close-ai').onclick = () => this._closePanels();
+    document.getElementById('close-search').onclick = () => this._closePanels();
+    document.getElementById('close-settings').onclick = () => this._closePanels();
+
+    // 蒙版点击关闭
+    document.getElementById('overlay-mask').onclick = () => this._closePanels();
+
+    // 底部 Tab 栏
+    document.querySelectorAll('.tab-item').forEach(tab => {
+      tab.onclick = () => this._switchTab(tab.dataset.tab);
+    });
+
+    // 加号工具菜单
+    const quickAdd = document.getElementById('quick-add');
+    const toolMenu = document.getElementById('tool-menu');
+    quickAdd.onclick = (e) => {
+      e.stopPropagation();
+      toolMenu.classList.toggle('open');
+    };
+    document.addEventListener('click', (e) => {
+      if (!toolMenu.contains(e.target) && e.target !== quickAdd) {
+        toolMenu.classList.remove('open');
+      }
+    });
+
+    // 全局返回键（Android）关闭面板
+    window.addEventListener('popstate', () => this._closePanels());
+  }
+
+  _switchTab(tab) {
+    document.querySelectorAll('.tab-item').forEach(t =>
+      t.classList.toggle('active', t.dataset.tab === tab));
+    this._closePanels();
+    if (tab === 'outline') this._openPanel('outline');
+    else if (tab === 'ai') this._openPanel('ai');
+    else if (tab === 'settings') this._openPanel('settings');
+    // canvas: 已关闭所有
+  }
+
+  // ---------- 节点上下文菜单（长按） ----------
+
+  _showNodeMenu(node, screenX, screenY) {
+    const old = document.getElementById('km-context-menu');
+    if (old) old.remove();
+
+    const menu = document.createElement('div');
+    menu.id = 'km-context-menu';
+    Object.assign(menu.style, {
+      position: 'fixed',
+      left: Math.min(screenX || 100, window.innerWidth - 150) + 'px',
+      top: Math.min(screenY || 100, window.innerHeight - 160) + 'px',
+      background: 'var(--bg-elev)',
+      border: '1px solid var(--border)',
+      borderRadius: '12px',
+      boxShadow: '0 8px 32px rgba(0,0,0,0.18)',
+      zIndex: 600,
+      overflow: 'hidden',
+      minWidth: '130px',
+    });
+
+    const items = [
+      { icon: '✏️', label: '编辑', act: 'edit' },
+      { icon: '🔗', label: '连线', act: 'connect' },
+      { icon: '🗑️', label: '删除', act: 'delete' },
+    ];
+    items.forEach(it => {
+      const b = document.createElement('button');
+      b.textContent = `${it.icon} ${it.label}`;
+      Object.assign(b.style, {
+        display: 'block', width: '100%', textAlign: 'left',
+        padding: '13px 16px', border: 'none', background: 'none',
+        color: 'var(--text)', fontSize: '14px',
+        borderBottom: '1px solid var(--border)',
+      });
+      b.onclick = () => {
+        menu.remove();
+        document.getElementById('overlay-mask').classList.remove('visible');
+        if (it.act === 'edit') {
+          this.canvas.selectOnly(node.id);
+          this._openPanel('content');
+          this._editContent();
+        } else if (it.act === 'connect') {
+          this.canvas.centerOn(node.x + node.width / 2, node.y + node.height / 2);
+          this._toggleConnectMode();
+        } else if (it.act === 'delete') {
+          if (confirm('删除这个节点?')) this._deleteNode(node.id);
+        }
+      };
+      menu.appendChild(b);
+    });
+
+    // 蒙版关闭
+    const mask = document.getElementById('overlay-mask');
+    mask.classList.add('visible');
+    mask.onclick = () => {
+      menu.remove();
+      mask.classList.remove('visible');
+      mask.onclick = () => this._closePanels();
+    };
+
+    document.body.appendChild(menu);
+  }
+
+  async _deleteNode(id) {
+    const node = this.canvas.nodes.get(id);
+    if (!node) return;
+    this.canvas.removeNode(id);
+    await this.repo.deleteNode(id);
+    this.outline.nodes = this.outline.nodes.filter(n => n.id !== id);
+    this.outline.entries = this.outline.entries.filter(e => e.nodeId !== id);
+    this.currentNode = null;
+    this._renderContentPanel();
+    this._renderOutline();
+    this._updateStatus();
   }
 
   // ---------- 录音 ----------
@@ -279,7 +457,7 @@ class App {
       try {
         const support = VoiceSystem.checkSupport();
         if (!support.ok) {
-          alert(support.reason);
+          this._toast(support.reason);
           return;
         }
         await this.voice.start();
@@ -293,7 +471,7 @@ class App {
         document.getElementById('recording-indicator').classList.remove('hidden');
         document.getElementById('rec-stop').onclick = () => this.voice.stop();
       } catch (err) {
-        alert('无法开始录音: ' + err.message);
+        this._toast('无法开始录音: ' + err.message);
       }
     }
   }
@@ -314,7 +492,7 @@ class App {
         }
       };
     } catch (err) {
-      alert('录音失败: ' + err.message);
+      this._toast('录音失败: ' + err.message);
     }
   }
 
@@ -358,6 +536,7 @@ class App {
           this.canvas.centerOn(node.x + node.width / 2, node.y + node.height / 2);
           this.canvas.selectOnly(nodeId);
           this.canvas.setZoom(1.5);
+          if (this._isMobile()) this._closePanels();
         }
       }
     });
@@ -484,10 +663,10 @@ class App {
       `;
     }
     body.innerHTML = `
-      <div style="display:flex; gap:4px; margin-bottom:8px;">
-        <button class="icon-btn" data-action="goto" title="跳转画布">📍</button>
-        <button class="icon-btn" data-action="ai-link" title="AI 关联">🔗</button>
-        <button class="icon-btn" data-action="delete" title="删除">🗑️</button>
+      <div class="content-actions">
+        <button class="icon-btn-sm" data-action="goto" title="跳转画布">📍</button>
+        <button class="icon-btn-sm" data-action="ai-link" title="AI 关联">🔗</button>
+        <button class="icon-btn-sm" data-action="delete" title="删除">🗑️</button>
       </div>
       ${body_html}
     `;
@@ -515,17 +694,10 @@ class App {
       }
     } else if (action === 'delete') {
       if (this.currentNode && confirm('删除这个节点?')) {
-        const id = this.currentNode.id;
-        this.canvas.removeNode(id);
-        await this.repo.deleteNode(id);
-        this.outline.nodes = this.outline.nodes.filter(n => n.id !== id);
-        this.outline.entries = this.outline.entries.filter(e => e.nodeId !== id);
-        this.currentNode = null;
-        this._renderContentPanel();
-        this._renderOutline();
+        await this._deleteNode(this.currentNode.id);
       }
     } else if (action === 'ai-link') {
-      this._toggleAI();
+      this._openPanel('ai');
       document.getElementById('ai-input').value = `关于「${this.currentNode.title}」`;
       document.getElementById('ai-input').focus();
     }
@@ -544,27 +716,16 @@ class App {
     setTimeout(() => {
       const el = document.querySelector('#content-body textarea');
       el?.focus();
-    }, 50);
+    }, 80);
   }
 
   // ---------- AI 面板 ----------
 
   _bindAI() {
-    const close = () => document.getElementById('ai-panel').classList.add('hidden');
-    document.querySelectorAll('[data-action="close-ai"]').forEach(b => b.addEventListener('click', close));
     document.getElementById('ai-send').addEventListener('click', () => this._sendAI());
     document.getElementById('ai-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') this._sendAI();
     });
-  }
-
-  _toggleAI() {
-    const panel = document.getElementById('ai-panel');
-    panel.classList.toggle('hidden');
-    if (!panel.classList.contains('hidden')) {
-      document.getElementById('ai-input').focus();
-      this._addAIMessage('system', '知图笔记 AI · 输入问题, 我会基于你的笔记库回答');
-    }
   }
 
   _addAIMessage(role, text, refs = null) {
@@ -626,9 +787,6 @@ class App {
   // ---------- 搜索 ----------
 
   _bindSearch() {
-    document.querySelectorAll('[data-action="close-search"]').forEach(b => b.addEventListener('click', () => {
-      document.getElementById('search-panel').classList.add('hidden');
-    }));
     let searchTimer;
     document.getElementById('search-input').addEventListener('input', (e) => {
       clearTimeout(searchTimer);
@@ -637,18 +795,10 @@ class App {
     });
   }
 
-  _toggleSearch() {
-    const panel = document.getElementById('search-panel');
-    panel.classList.toggle('hidden');
-    if (!panel.classList.contains('hidden')) {
-      document.getElementById('search-input').focus();
-    }
-  }
-
   async _doSearch(query) {
     const container = document.getElementById('search-results');
     if (!query.trim()) {
-      container.innerHTML = '';
+      container.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-mute);font-size:12px;">输入关键词开始搜索</div>';
       return;
     }
     const chunks = await this.ai.searchRelevantChunks(query, { topK: 8 });
@@ -670,7 +820,7 @@ class App {
           this.canvas.centerOn(node.x + node.width / 2, node.y + node.height / 2);
           this.canvas.selectOnly(nodeId);
           this.canvas.setZoom(1.5);
-          document.getElementById('search-panel').classList.add('hidden');
+          this._closePanels();
         }
       });
     });
@@ -679,9 +829,6 @@ class App {
   // ---------- 设置 ----------
 
   _bindSettings() {
-    document.querySelectorAll('[data-action="close-settings"]').forEach(b => b.addEventListener('click', () => {
-      document.getElementById('settings-panel').classList.add('hidden');
-    }));
     document.getElementById('setting-save').addEventListener('click', async () => {
       const aiUrl = document.getElementById('setting-ai-url').value;
       const aiModel = document.getElementById('setting-ai-model').value;
@@ -693,79 +840,22 @@ class App {
       await this.repo.setSetting('theme', theme);
       this.ai.setConfig({ url: aiUrl, model: aiModel, apiKey: aiKey });
       document.documentElement.setAttribute('data-theme', theme);
-      document.getElementById('settings-panel').classList.add('hidden');
+      this._toast('设置已保存');
+      this._closePanels();
     });
   }
 
-  async _toggleSettings() {
-    const panel = document.getElementById('settings-panel');
-    // 加载当前设置
+  async _loadSettingsIntoUI() {
     const settings = await this.repo.getAllSettings();
     document.getElementById('setting-ai-url').value = settings.aiUrl || this.ai.config.url;
     document.getElementById('setting-ai-model').value = settings.aiModel || this.ai.config.model;
     document.getElementById('setting-ai-key').value = settings.aiKey || '';
     document.getElementById('setting-theme').value = settings.theme || 'light';
-    panel.classList.toggle('hidden');
-  }
-
-  // ---------- 键盘 ----------
-
-  _bindKeyboard() {
-    document.addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
-        if (e.key === 'Escape') e.target.blur();
-        return;
-      }
-      if (e.ctrlKey || e.metaKey) {
-        if (e.key === 'f') {
-          e.preventDefault();
-          this._toggleSearch();
-        }
-        if (e.key === 'k') {
-          e.preventDefault();
-          this._toggleAI();
-        }
-        if (e.key === 's') {
-          e.preventDefault();
-          this._exportJSON();
-        }
-        return;
-      }
-      switch (e.key) {
-        case 't': this._handleAction('add-text'); break;
-        case 'a': this._handleAction('add-audio'); break;
-        case 'i': this._handleAction('add-image'); break;
-        case 'c': this._handleAction('add-chapter'); break;
-        case 'l': this._toggleConnectMode(); break;
-        case 'v': this._handleAction('voice-record'); break;
-        case 'q': this._toggleAI(); break;
-        case '?':
-          alert(`快捷键:
-  T/A/I/C  - 添加 文字/语音/图片/章节
-  L  - 连线模式
-  V  - 语音录入
-  Q  - AI 问答
-  双击空白 - 创建节点
-  拖动节点 - 移动
-  拖动端口 - 连线
-  Alt + 拖动 / 中键 - 平移
-  Ctrl/Cmd + 滚轮 - 缩放
-  F  - 适配画布
-  Ctrl/Cmd + F - 搜索
-  Ctrl/Cmd + K - AI
-  Delete - 删除节点`);
-          break;
-      }
-    });
   }
 
   // ---------- 全局事件 ----------
 
   _bindGlobalEvents() {
-    window.addEventListener('beforeunload', () => {
-      // 自动保存
-    });
-
     document.getElementById('file-input').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -805,7 +895,7 @@ class App {
             location.reload();
           }
         } catch (err) {
-          alert('导入失败: ' + err.message);
+          this._toast('导入失败: ' + err.message);
         }
       };
       reader.readAsText(file);
@@ -829,7 +919,30 @@ class App {
   _updateStatus() {
     const nodeCount = this.canvas.nodes.size;
     const connCount = this.canvas.connections.size;
-    document.getElementById('status-stats').textContent = `${nodeCount} 节点 · ${connCount} 连线`;
+    document.getElementById('status-stats').textContent =
+      `${nodeCount} 节点 · ${connCount} 连线`;
+  }
+
+  _toast(msg) {
+    const t = document.createElement('div');
+    t.textContent = msg;
+    Object.assign(t.style, {
+      position: 'fixed',
+      bottom: 'calc(72px + env(safe-area-inset-bottom))',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      background: 'var(--bg-elev)',
+      color: 'var(--text)',
+      padding: '10px 18px',
+      borderRadius: '20px',
+      boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
+      zIndex: 999,
+      fontSize: '13px',
+      maxWidth: '80vw',
+      textAlign: 'center',
+    });
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 2600);
   }
 
   // ---------- 工具 ----------
@@ -852,18 +965,13 @@ class App {
   formatMarkdown(text) {
     if (!text) return '';
     let html = this.escape(text);
-    // 代码块
     html = html.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
-    // 行内代码
     html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-    // 标题
     html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
     html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
     html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-    // 粗体 斜体
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    // 列表
     html = html.replace(/^- (.+)$/gm, '• $1');
     html = html.replace(/\n/g, '<br/>');
     return html;

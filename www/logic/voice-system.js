@@ -43,17 +43,32 @@ export class VoiceSystem {
     this.audioStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
-        sampleRate: 16000,
+        // sampleRate 16000 在部分 Android WebView 不支持，移除以最大化兼容性
         echoCancellation: true,
         noiseSuppression: true,
       }
     });
 
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-      ? 'audio/webm;codecs=opus'
-      : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
-
+    // 多平台 MIME 探测：Android WebView 通常不支持 webm/opus，需 fall back 到 mp4/aac
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/aac',
+      'audio/ogg;codecs=opus',
+      'audio/mpeg',
+      '',
+    ];
+    let mimeType = '';
+    for (const c of candidates) {
+      if (c && typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c)) {
+        mimeType = c;
+        break;
+      }
+    }
+    // 无参构造（部分浏览器依赖默认 mimeType）
     this.mediaRecorder = new MediaRecorder(this.audioStream, mimeType ? { mimeType } : undefined);
+    this.usedMime = mimeType || (this.mediaRecorder.mimeType || 'audio/webm');
     this.audioChunks = [];
     this.mediaRecorder.addEventListener('dataavailable', (e) => {
       if (e.data.size > 0) this.audioChunks.push(e.data);
@@ -100,14 +115,15 @@ export class VoiceSystem {
   }
 
   _handleStop() {
-    const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
+    const type = this.usedMime || 'audio/webm';
+    const blob = new Blob(this.audioChunks, { type });
     const reader = new FileReader();
     reader.onload = () => {
       this.onStop({
         blob,
         base64: reader.result,
         duration: this.getElapsed(),
-        mimeType: 'audio/webm',
+        mimeType: type,
       });
     };
     reader.readAsDataURL(blob);
