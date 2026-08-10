@@ -54,33 +54,35 @@ jobs:
         env:
           VERSION: ${{ github.event.inputs.version }}
           TAG: android-${{ github.event.inputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config --local user.email "actions@github.com"
           git config --local user.name "GitHub Actions"
           git tag "$TAG"
-          git push origin "$TAG" || true
+          git push origin "$TAG" 2>/dev/null || true
 
           python3 - <<'PYEOF'
-          import json, urllib.request, os, urllib.parse
+          import json, urllib.request, os
           version = os.environ["VERSION"]
           tag = os.environ["TAG"]
           repo = os.environ["GITHUB_REPOSITORY"]
           token = os.environ["GITHUB_TOKEN"]
-          body = f"KnowMap 知图笔记 Android APK {version}\n\n直接下载 APK 安装到手机，无需 Root。"
-          payload = json.dumps({"tag_name": tag, "name": f"KnowMap Android {version}", "body": body}).encode()
+          gh_out = os.environ["GITHUB_OUTPUT"]
+          body = "KnowMap 知图笔记 Android APK " + version + " — 直接下载 APK 安装到手机，无需 Root。"
+          payload = json.dumps({"tag_name": tag, "name": "KnowMap Android " + version, "body": body}).encode()
           req = urllib.request.Request(
-            f"https://api.github.com/repos/{repo}/releases",
+            "https://api.github.com/repos/" + repo + "/releases",
             data=payload,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/vnd.github+json"}
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/vnd.github+json"}
           )
           with urllib.request.urlopen(req) as resp:
             release = json.loads(resp.read())
             rid = release["id"]
             upload_url = release["upload_url"].replace("{?name,label}", "")
-            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"release_id={rid}\n")
-              f.write(f"upload_url={upload_url}\n")
-            print(f"Release {rid} created, upload_url={upload_url}")
+            with open(gh_out, "a") as f:
+              f.write("release_id=" + str(rid) + "\n")
+              f.write("upload_url=" + upload_url + "\n")
+            print("Release", rid, "created")
           PYEOF
 
       - name: Upload APK to Release
@@ -89,9 +91,8 @@ jobs:
           VERSION: ${{ github.event.inputs.version }}
           UPLOAD_URL: ${{ steps.create_release.outputs.upload_url }}
         run: |
-          APK_NAME="knowmap-$VERSION.apk"
           curl -s -X POST \
-            "$UPLOAD_URL?name=$APK_NAME" \
+            "$UPLOAD_URL?name=knowmap-$VERSION.apk" \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Content-Type: application/vnd.android.package-archive" \
             --data-binary @"android/app/build/outputs/apk/debug/app-debug.apk" | \
