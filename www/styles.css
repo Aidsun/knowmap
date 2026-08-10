@@ -782,3 +782,74 @@ input:focus, select:focus, textarea:focus {
     border-radius: var(--radius-lg);
   }
 }
+
+/* ===== 形状选择器 ===== */
+.shape-selector {
+  display: flex;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.shape-btn {
+  flex: 1;
+  min-width: 50px;
+  padding: 6px 4px;
+  font-size: 11px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.shape-btn.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.shape-btn:hover:not(.active) {
+  border-color: var(--text-muted);
+  color: var(--text);
+}
+
+/* ===== 回链标签 ===== */
+.backlink-chip {
+  display: inline-block;
+  padding: 3px 10px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  color: var(--primary);
+  border-radius: 20px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.backlink-chip:hover {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+/* ===== 笔工具激活态 ===== */
+[data-action="pen-draw"].active,
+.tool-btn.active {
+  background: color-mix(in srgb, var(--primary) 15%, transparent) !important;
+  color: var(--primary) !important;
+}
+
+/* ===== 工具菜单图标按钮 ===== */
+.icon-btn-sm {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: var(--radius);
+  background: none;
+  font-size: 16px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s;
+}
+.icon-btn-sm:hover {
+  background: var(--bg-hover);
+}

@@ -11,7 +11,8 @@ import { OutlineSystem } from './logic/outline-system.js';
 import { VoiceSystem } from './logic/voice-system.js';
 import { AIEngine } from './logic/ai-engine.js';
 import { enableTouch } from './logic/touch-controller.js';
-import { NodeTypes, createNodeDefaults } from './data/schema.js';
+import { StrokeLayer } from './logic/stroke-layer.js';
+import { NodeTypes, NodeShapes, createNodeDefaults } from './data/schema.js';
 
 class App {
   constructor() {
@@ -25,6 +26,11 @@ class App {
     this.connectFrom = null;
     this.selectedTool = null;
     this.liveRecognizer = null;
+    // 手绘笔迹
+    this.penMode = false;
+    this.strokeLayer = null;
+    this.penColor = '#3b82f6';
+    this.penWidth = 2;
   }
 
   async init() {
@@ -42,6 +48,15 @@ class App {
     this.outline = new OutlineSystem(this.repo);
     this.voice = new VoiceSystem();
     this.ai = new AIEngine(this.repo);
+
+    // 初始化手绘笔迹层
+    const canvasEl = document.getElementById('canvas');
+    this.strokeLayer = new StrokeLayer(
+      canvasEl,
+      this.canvas.camera,
+      () => this.currentNode,
+      (node, stroke) => this._addStrokeToNode(node, stroke)
+    );
 
     // 加载配置
     const settings = await this.repo.getAllSettings();
@@ -271,6 +286,27 @@ class App {
       case 'connect':
         this._toggleConnectMode();
         break;
+      case 'pen-draw':
+        this._togglePenMode();
+        break;
+      case 'shape-rect':
+        this._setNodeShape(NodeShapes.RECT);
+        break;
+      case 'shape-rounded':
+        this._setNodeShape(NodeShapes.ROUNDED);
+        break;
+      case 'shape-circle':
+        this._setNodeShape(NodeShapes.CIRCLE);
+        break;
+      case 'shape-diamond':
+        this._setNodeShape(NodeShapes.DIAMOND);
+        break;
+      case 'link-node':
+        this._startLinkMode();
+        break;
+      case 'export-md':
+        await this._exportMarkdown();
+        break;
       case 'voice-record':
         this._toggleGlobalRecording();
         break;
@@ -394,6 +430,11 @@ class App {
     const items = [
       { icon: '✏️', label: '编辑', act: 'edit' },
       { icon: '🔗', label: '连线', act: 'connect' },
+      { icon: '🔗', label: '链接节点', act: 'link-node' },
+      { icon: '▭', label: '形状·矩形', act: 'shape-rect' },
+      { icon: '○', label: '形状·圆角', act: 'shape-rounded' },
+      { icon: '◉', label: '形状·圆形', act: 'shape-circle' },
+      { icon: '◇', label: '形状·菱形', act: 'shape-diamond' },
       { icon: '🗑️', label: '删除', act: 'delete' },
     ];
     items.forEach(it => {
@@ -417,6 +458,8 @@ class App {
           this._toggleConnectMode();
         } else if (it.act === 'delete') {
           if (confirm('删除这个节点?')) this._deleteNode(node.id);
+        } else {
+          this._handleAction(it.act);
         }
       };
       menu.appendChild(b);
@@ -446,6 +489,150 @@ class App {
     this._renderOutline();
     this._updateStatus();
   }
+
+  // ---------- 手绘笔迹 ----------
+
+  _togglePenMode() {
+    this.penMode = !this.penMode;
+    const canvas = document.getElementById('canvas');
+    if (this.penMode) {
+      this.strokeLayer.enable(this.penColor, this.penWidth);
+      canvas.style.cursor = 'crosshair';
+      // 工具菜单高亮
+      document.querySelectorAll('[data-tool]').forEach(el => el.classList.remove('active'));
+      const btn = document.querySelector('[data-action="pen-draw"]');
+      if (btn) btn.classList.add('active');
+    } else {
+      this.strokeLayer.disable();
+      canvas.style.cursor = 'default';
+      const btn = document.querySelector('[data-action="pen-draw"]');
+      if (btn) btn.classList.remove('active');
+    }
+  }
+
+  _addStrokeToNode(node, stroke) {
+    if (!node.strokes) node.strokes = [];
+    node.strokes.push(stroke);
+    this.canvas.upsertNode({ ...node });
+    this.repo.saveNode(node).catch(console.error);
+  }
+
+  // ---------- 节点形状切换 ----------
+
+  _setNodeShape(shape) {
+    const sel = this.canvas.selectedIds;
+    if (!sel.size) return;
+    for (const id of sel) {
+      const n = this.canvas.nodes.get(id);
+      if (!n) continue;
+      if (!n.style) n.style = {};
+      n.style.shape = shape;
+      this.canvas.upsertNode({ ...n });
+      this.repo.saveNode(n).catch(console.error);
+    }
+    this._renderContentPanel();
+  }
+
+  // ---------- 双向链接 ----------
+
+  _startLinkMode() {
+    const sel = [...this.canvas.selectedIds];
+    if (!sel.length) return;
+    const fromId = sel[0];
+    const fromNode = this.canvas.nodes.get(fromId);
+    if (!fromNode) return;
+
+    this._toast('点击另一个节点完成链接');
+
+    // 监听画布点击，找到另一个节点
+    const handler = (wx, wy) => {
+      const hit = this.canvas._hitTest(wx, wy);
+      if (hit?.type === 'node' && hit.nodeId !== fromId) {
+        const toId = hit.nodeId;
+        // 添加双向链接
+        if (!fromNode.links) fromNode.links = [];
+        if (!fromNode.links.includes(toId)) fromNode.links.push(toId);
+        const toNode = this.canvas.nodes.get(toId);
+        if (toNode) {
+          if (!toNode.links) toNode.links = [];
+          if (!toNode.links.includes(fromId)) toNode.links.push(fromId);
+          this.canvas.upsertNode({ ...toNode });
+          this.repo.saveNode(toNode).catch(console.error);
+        }
+        this.canvas.upsertNode({ ...fromNode });
+        this.repo.saveNode(fromNode).catch(console.error);
+        this._toast('链接已建立');
+      }
+      document.getElementById('canvas').removeEventListener('click', onClick);
+    };
+    const onClick = (e) => {
+      const rect = document.getElementById('canvas').getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const { x, y } = this.canvas.camera.screenToWorld(sx, sy);
+      handler(x, y);
+    };
+    document.getElementById('canvas').addEventListener('click', onClick);
+    // 超时取消
+    setTimeout(() => {
+      document.getElementById('canvas').removeEventListener('click', onClick);
+    }, 10000);
+  }
+
+  // ---------- Markdown 导出 ----------
+
+  async _exportMarkdown() {
+    const nodes = [...this.canvas.nodes.values()];
+    const connections = [...this.canvas.connections.values()];
+    const out = ['# KnowMap 导出\n'];
+    const map = {};
+    nodes.forEach(n => { map[n.id] = n.title || '(无标题)'; });
+
+    // 按类型分组
+    const chapters = nodes.filter(n => n.type === NodeTypes.CHAPTER);
+    const others = nodes.filter(n => n.type !== NodeTypes.CHAPTER);
+
+    if (chapters.length) {
+      out.push('## 章节\n');
+      chapters.forEach(c => {
+        out.push(`### ${this.escape(c.title || '未命名')}\n`);
+        if (c.content) out.push(this.escape(c.content) + '\n');
+        if (c.links?.length) {
+          out.push('**链接:** ' + c.links.map(l => map[l] || l).join(', ') + '\n');
+        }
+        out.push('\n');
+      });
+    }
+
+    out.push('## 笔记\n');
+    others.forEach(n => {
+      out.push(`### ${this.escape(n.title || '未命名')}\n`);
+      if (n.content) out.push(this.escape(n.content) + '\n');
+      if (n.links?.length) {
+        out.push('**链接:** ' + n.links.map(l => `[${map[l] || l}](#${(map[l]||'').trim()})`).join(' ') + '\n');
+      }
+      out.push('\n');
+    });
+
+    if (connections.length) {
+      out.push('## 连线\n');
+      connections.forEach(c => {
+        const from = map[c.from] || c.from;
+        const to = map[c.to] || c.to;
+        out.push(`- [${from}] → [${to}]\n`);
+      });
+    }
+
+    const blob = new Blob([out.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'knowmap-export.md';
+    a.click();
+    URL.revokeObjectURL(url);
+    this._toast('Markdown 已导出');
+  }
+
 
   // ---------- 录音 ----------
 
@@ -662,12 +849,44 @@ class App {
         <textarea class="editor-content" data-field="content" placeholder="写点什么... 支持 Markdown 语法">${this.escape(n.content || '')}</textarea>
       `;
     }
+
+    // 回链展示
+    let backlinksHtml = '';
+    if (n.links?.length) {
+      const backlinks = n.links
+        .map(lid => this.canvas.nodes.get(lid))
+        .filter(Boolean)
+        .map(ln => `<span class="backlink-chip" data-goto="${ln.id}">${this.escape(ln.title || '未命名')}</span>`)
+        .join('');
+      backlinksHtml = `
+        <div style="margin-top:12px;">
+          <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">🔗 链接</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">${backlinks}</div>
+        </div>`;
+    }
+
+    // 形状选择
+    const currentShape = n.style?.shape || NodeShapes.ROUNDED;
+    const shapeOptions = [
+      { val: NodeShapes.RECT, label: '矩形' },
+      { val: NodeShapes.ROUNDED, label: '圆角' },
+      { val: NodeShapes.CIRCLE, label: '圆形' },
+      { val: NodeShapes.DIAMOND, label: '菱形' },
+    ];
+    const shapeHtml = shapeOptions.map(s =>
+      `<button class="shape-btn ${currentShape === s.val ? 'active' : ''}" data-shape="${s.val}">${s.label}</button>`
+    ).join('');
+
     body.innerHTML = `
       <div class="content-actions">
         <button class="icon-btn-sm" data-action="goto" title="跳转画布">📍</button>
         <button class="icon-btn-sm" data-action="ai-link" title="AI 关联">🔗</button>
+        <button class="icon-btn-sm" data-action="link-node" title="链接节点">🔗+</button>
+        <button class="icon-btn-sm" data-action="export-md" title="导出 Markdown">📤</button>
         <button class="icon-btn-sm" data-action="delete" title="删除">🗑️</button>
       </div>
+      <div class="shape-selector">${shapeHtml}</div>
+      ${backlinksHtml}
       ${body_html}
     `;
     this._bindContentActions();
@@ -682,6 +901,27 @@ class App {
       tab.addEventListener('click', () => {
         body.querySelectorAll('.editor-tab').forEach(t => t.classList.remove('active'));
         tab.classList.add('active');
+      });
+    });
+    // 形状切换
+    body.querySelectorAll('.shape-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this._setNodeShape(parseInt(btn.dataset.shape));
+        body.querySelectorAll('.shape-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      });
+    });
+    // 回链点击跳转
+    body.querySelectorAll('.backlink-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const nid = chip.dataset.goto;
+        const n = this.canvas.nodes.get(nid);
+        if (n) {
+          this.canvas.selectOnly(n.id);
+          this.currentNode = n;
+          this.canvas.centerOn(n.x + n.width / 2, n.y + n.height / 2);
+          this._renderContentPanel();
+        }
       });
     });
   }

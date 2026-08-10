@@ -11,7 +11,7 @@
 //  对应文档 3.1 无限画布引擎
 // ============================================
 
-import { Limits } from '../data/schema.js';
+import { Limits, NodeShapes } from '../data/schema.js';
 
 /**
  * 2D 摄像机 - 处理世界坐标 ↔ 屏幕坐标
@@ -683,19 +683,47 @@ export class CanvasEngine {
     const list = [...this.nodes.values()];
     for (let i = list.length - 1; i >= 0; i--) {
       const n = list[i];
-      if (
-        wx >= n.x && wx <= n.x + n.width &&
-        wy >= n.y && wy <= n.y + n.height
-      ) {
-        // 检测端口
-        const outPort = this._hitPort(n, 'out', wx, wy);
-        if (outPort) return { type: 'port', nodeId: n.id, port: 'out' };
-        const inPort = this._hitPort(n, 'in', wx, wy);
-        if (inPort) return { type: 'port', nodeId: n.id, port: 'in' };
-        return { type: 'node', nodeId: n.id };
-      }
+      if (!this._pointInShape(wx, wy, n)) continue;
+      // 检测端口
+      const outPort = this._hitPort(n, 'out', wx, wy);
+      if (outPort) return { type: 'port', nodeId: n.id, port: 'out' };
+      const inPort = this._hitPort(n, 'in', wx, wy);
+      if (inPort) return { type: 'port', nodeId: n.id, port: 'in' };
+      return { type: 'node', nodeId: n.id };
     }
     return null;
+  }
+
+  /** 判断世界坐标点是否在节点形状内 */
+  _pointInShape(wx, wy, node) {
+    const shape = node.style?.shape || NodeShapes.ROUNDED;
+    switch (shape) {
+      case NodeShapes.CIRCLE: {
+        const cx = node.x + node.width / 2;
+        const cy = node.y + node.height / 2;
+        const rx = node.width / 2;
+        const ry = node.height / 2;
+        // 椭圆方程：(x-cx)²/rx² + (y-cy)²/ry² <= 1
+        const dx = (wx - cx) / rx;
+        const dy = (wy - cy) / ry;
+        return dx * dx + dy * dy <= 1;
+      }
+      case NodeShapes.DIAMOND: {
+        const cx = node.x + node.width / 2;
+        const cy = node.y + node.height / 2;
+        const hw = node.width / 2;
+        const hh = node.height / 2;
+        // 菱形内部：|x-cx|/hw + |y-cy|/hh <= 1
+        return Math.abs(wx - cx) / hw + Math.abs(wy - cy) / hh <= 1;
+      }
+      case NodeShapes.RECT:
+      case NodeShapes.ROUNDED:
+      default:
+        return (
+          wx >= node.x && wx <= node.x + node.width &&
+          wy >= node.y && wy <= node.y + node.height
+        );
+    }
   }
 
   _hitPort(node, side, wx, wy) {
@@ -803,32 +831,106 @@ export class CanvasEngine {
     }
   }
 
+  _drawShape(ctx, node, pos, w, h, fillColor, strokeColor, lineWidth) {
+    const shape = node.style?.shape || NodeShapes.ROUNDED;
+    ctx.fillStyle = fillColor;
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+
+    switch (shape) {
+      case NodeShapes.RECT:
+        ctx.rect(pos.x, pos.y, w, h);
+        break;
+      case NodeShapes.CIRCLE: {
+        const cx = pos.x + w / 2;
+        const cy = pos.y + h / 2;
+        const rx = w / 2;
+        const ry = h / 2;
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        break;
+      }
+      case NodeShapes.DIAMOND: {
+        const cx = pos.x + w / 2;
+        const cy = pos.y + h / 2;
+        ctx.moveTo(cx, pos.y);
+        ctx.lineTo(pos.x + w, cy);
+        ctx.lineTo(cx, pos.y + h);
+        ctx.lineTo(pos.x, cy);
+        ctx.closePath();
+        break;
+      }
+      case NodeShapes.ROUNDED:
+      default: {
+        const r = (node.style?.borderRadius ?? 6) * Math.min(1, w / node.width || 1);
+        this._roundRect(ctx, pos.x, pos.y, w, h, r);
+        break;
+      }
+    }
+    ctx.fill();
+    ctx.stroke();
+  }
+
   _drawNode(ctx, node, cam) {
     const pos = cam.worldToScreen(node.x, node.y);
     const w = node.width * cam.scale;
     const h = node.height * cam.scale;
     const isSelected = this.selectedIds.has(node.id);
     const isHover = this.hoveredId === node.id;
+    const shape = node.style?.shape || NodeShapes.ROUNDED;
 
-    // 背景
-    ctx.fillStyle = node.style?.fillColor || '#ffffff';
-    if (node.type === 'chapter') ctx.fillStyle = '#dbeafe';
-    ctx.strokeStyle = isSelected
+    // 背景色
+    let fillColor = node.style?.fillColor || '#ffffff';
+    if (node.type === 'chapter') fillColor = '#dbeafe';
+    // 选中/悬停边框
+    let borderColor = isSelected || isHover
       ? '#3b82f6'
-      : (isHover ? '#3b82f6' : (node.style?.borderColor || '#c8c4b8'));
-    ctx.lineWidth = (isSelected ? 2 : 1) / cam.scale;
+      : (node.style?.borderColor || '#c8c4b8');
+    let lineWidth = (isSelected ? 2 : 1) / cam.scale;
 
-    const r = (node.style?.borderRadius ?? 6) * Math.min(1, cam.scale);
-    this._roundRect(ctx, pos.x, pos.y, w, h, r);
-    ctx.fill();
-    ctx.stroke();
+    // 绘制形状背景
+    this._drawShape(ctx, node, pos, w, h, fillColor, borderColor, lineWidth);
 
-    // 标题
+    // 手绘笔迹
+    if (node.strokes?.length && cam.scale > 0.25) {
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.scale(cam.scale, cam.scale);
+      for (const stroke of node.strokes) {
+        if (!stroke.points?.length) continue;
+        ctx.strokeStyle = stroke.color || '#3b82f6';
+        ctx.lineWidth = stroke.lineWidth || 2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        const pts = stroke.points;
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = (pts[i].x + pts[i + 1].x) / 2;
+          const my = (pts[i].y + pts[i + 1].y) / 2;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+        }
+        if (pts.length > 1) {
+          ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 文字内容（circle/diamond 时调整位置居中）
+    const isCircleOrDiamond = shape === NodeShapes.CIRCLE || shape === NodeShapes.DIAMOND;
+    const textX = isCircleOrDiamond ? pos.x + w / 2 : pos.x + 8;
+    const textAlign = isCircleOrDiamond ? 'center' : 'left';
+
     const title = node.title || this._typeLabel(node.type);
     ctx.fillStyle = node.type === 'chapter' ? '#1e40af' : '#2a2a2a';
     ctx.font = `${12 * Math.min(1, cam.scale)}px -apple-system, "PingFang SC", sans-serif`;
     ctx.textBaseline = 'top';
-    ctx.fillText(title, pos.x + 8, pos.y + 8, w - 16);
+    ctx.textAlign = textAlign;
+    const titleX = isCircleOrDiamond ? pos.x + w / 2 : pos.x + 8;
+    ctx.fillText(title, titleX, pos.y + 8, isCircleOrDiamond ? w - 8 : w - 16);
+    ctx.textAlign = 'left'; // 恢复默认
 
     // 内容预览
     if (node.content && cam.scale > 0.4) {
@@ -837,7 +939,10 @@ export class CanvasEngine {
       ctx.font = `${fontSize}px -apple-system, "PingFang SC", sans-serif`;
       const maxLines = Math.floor((h - 30) / (fontSize * 1.4));
       const text = this._truncateText(node.content, maxLines, w - 16, ctx);
-      ctx.fillText(text, pos.x + 8, pos.y + 26);
+      const contentX = isCircleOrDiamond ? pos.x + w / 2 : pos.x + 8;
+      ctx.textAlign = textAlign;
+      ctx.fillText(text, contentX, pos.y + 26, isCircleOrDiamond ? w - 8 : w - 16);
+      ctx.textAlign = 'left';
     }
 
     // 端口

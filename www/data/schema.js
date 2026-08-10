@@ -12,6 +12,13 @@ export const NodeTypes = Object.freeze({
   CHAPTER: 'chapter',
 });
 
+export const NodeShapes = Object.freeze({
+  RECT: 'rect',       // 矩形（直角）
+  ROUNDED: 'rounded', // 圆角矩形
+  CIRCLE: 'circle',   // 圆形/胶囊
+  DIAMOND: 'diamond', // 菱形
+});
+
 export const STORES = Object.freeze({
   NODES: 'nodes',
   CONNECTIONS: 'connections',
@@ -45,6 +52,9 @@ export const DefaultStyle = Object.freeze({
   textColor: '#2a2a2a',
   fontSize: 13,
   fontFamily: 'system-ui',
+  shape: NodeShapes.ROUNDED, // 节点形状
+  strokeColor: '#3b82f6',     // 笔迹颜色（freehand）
+  strokeWidth: 2,            // 笔迹粗细
 });
 
 // 校验节点 ID
@@ -86,6 +96,10 @@ export function createNodeDefaults(partial = {}) {
     content: partial.content ?? '',
     contentPath: partial.contentPath ?? null,
     parentId: partial.parentId ?? null,
+    // 双向链接：存储所链接的其他节点 ID 列表
+    links: partial.links ?? [],
+    // 手绘笔迹：[{points:[{x,y}],color,lineWidth}]
+    strokes: partial.strokes ?? [],
     style: partial.style ?? { ...DefaultStyle },
     createdAt: partial.createdAt ?? now,
     updatedAt: partial.updatedAt ?? now,
