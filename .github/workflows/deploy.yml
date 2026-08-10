@@ -21,18 +21,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Copy index redirect to src root
-        run: |
-          # Copy root index.html (redirect) to src so GitHub Pages finds index
-          cp index.html src/
-
       - name: Setup Pages
         uses: actions/configure-pages@v4
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: 'src'
+          path: '.'
 
   deploy:
     environment:

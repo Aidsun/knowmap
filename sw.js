@@ -3,7 +3,7 @@
  * 缓存 App Shell + IndexedDB 数据离线使用
  */
 const CACHE_NAME = 'knowmap-v1';
-const BASE = '/knowmap/src';
+const BASE = '/knowmap';
 
 const APP_SHELL = [
   `${BASE}/index.html`,
